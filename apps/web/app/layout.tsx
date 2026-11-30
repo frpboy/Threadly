@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://threadly.frpboy.in"),
+  alternates: { canonical: "./" },
   title: "Threadly — Think Like The Internet",
   description: "A daily social deduction connection puzzle game designed for internet culture and puzzle lovers.",
 };
