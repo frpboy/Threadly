@@ -2,8 +2,6 @@ import { withSentryConfig } from "@sentry/nextjs";
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  // Silence workspace-root inference warning and ensure correct file tracing in monorepo
-  outputFileTracingRoot: process.cwd(),
   poweredByHeader: false,
   async headers() {
     return [
