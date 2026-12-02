@@ -5,7 +5,7 @@ import { auth } from "@/auth";
 // Helper to find or seed the current active season
 async function getOrCreateActiveSeason() {
   const today = new Date();
-  
+
   let season = await db.leaderboardSeason.findFirst({
     where: {
       startDate: { lte: today },
@@ -17,7 +17,7 @@ async function getOrCreateActiveSeason() {
     // Seed new 30-day season
     const endDate = new Date();
     endDate.setDate(endDate.getDate() + 30);
-    
+
     season = await db.leaderboardSeason.create({
       data: {
         name: `Season ${new Date().toLocaleString("default", { month: "long" })} ${new Date().getFullYear()}`,
@@ -69,72 +69,11 @@ export async function GET() {
   }
 }
 
-export async function POST(req: NextRequest) {
-  try {
-    const { score, guest_id } = await req.json();
-
-    if (typeof score !== "number") {
-      return NextResponse.json(
-        { error: "Score field must be a valid number" },
-        { status: 400 }
-      );
-    }
-
-    const session = await auth();
-    const userId = (session?.user as any)?.id || null;
-
-    if (!userId && !guest_id) {
-      return NextResponse.json(
-        { error: "User authentication or guest_id required to post score" },
-        { status: 401 }
-      );
-    }
-
-    const season = await getOrCreateActiveSeason();
-
-    const userFilter = userId ? { userId } : { guestId: guest_id };
-
-    let entry = await db.leaderboardEntry.findFirst({
-      where: {
-        seasonId: season.id,
-        ...userFilter
-      }
-    });
-
-    if (entry) {
-      // Update score by adding the points earned
-      entry = await db.leaderboardEntry.update({
-        where: { id: entry.id },
-        data: {
-          score: entry.score + score,
-          updatedAt: new Date()
-        }
-      });
-    } else {
-      // Create a new entry
-      const data: any = {
-        seasonId: season.id,
-        score: score,
-        updatedAt: new Date()
-      };
-      if (userId) data.userId = userId;
-      else if (guest_id) data.guestId = guest_id;
-
-      entry = await db.leaderboardEntry.create({
-        data
-      });
-    }
-
-    return NextResponse.json({
-      success: true,
-      entry_id: entry.id,
-      cumulative_score: entry.score
-    });
-  } catch (error: any) {
-    console.error("Leaderboard POST failed:", error);
-    return NextResponse.json(
-      { error: "Internal Server Error" },
-      { status: 500 }
-    );
-  }
+export async function POST(_req: NextRequest) {
+  // Server-authoritative scoring only: scores must come from verified /api/guess.
+  // Direct client score submissions are rejected to prevent leaderboard cheating (see #27).
+  return NextResponse.json(
+    { error: "Direct score submission is not allowed. Scores are awarded by POST /api/guess only." },
+    { status: 403 }
+  );
 }

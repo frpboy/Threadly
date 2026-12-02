@@ -6,16 +6,36 @@ import { calculateScore } from "@/services/scoringService";
 import { updatePlayerStreak } from "@/services/streakService";
 import { updatePlayerStats } from "@/services/statsService";
 import { recalculatePuzzleDifficulty } from "@/services/difficultyService";
+import { rateLimitGuess, tooManyRequests } from "@/lib/rateLimit";
+
+function clampClues(n: number) {
+  if (!Number.isFinite(n)) return 1;
+  return Math.min(5, Math.max(1, Math.round(n)));
+}
 
 export async function POST(req: NextRequest) {
+  if (!rateLimitGuess(req)) return tooManyRequests();
   try {
-    const { puzzle_id, guess, clues_revealed = 1, guest_id } = await req.json();
+    let body: unknown;
+    try {
+      body = await req.json();
+    } catch {
+      return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 });
+    }
+    const b = (body || {}) as Record<string, unknown>;
+    const puzzle_id = typeof b.puzzle_id === "string" ? b.puzzle_id.trim() : "";
+    const guessRaw = typeof b.guess === "string" ? b.guess.trim() : "";
+    const clientClues = typeof b.clues_revealed === "number" ? b.clues_revealed : 1;
+    const guest_id = typeof b.guest_id === "string" && b.guest_id.trim().length > 0 ? b.guest_id.trim().slice(0, 128) : null;
 
-    if (!puzzle_id || !guess) {
+    if (!puzzle_id || !guessRaw) {
       return NextResponse.json(
         { error: "puzzle_id and guess fields are required" },
         { status: 400 }
       );
+    }
+    if (guessRaw.length > 500) {
+      return NextResponse.json({ error: "Guess too long (max 500 chars)" }, { status: 400 });
     }
 
     const puzzle = await db.puzzle.findUnique({
@@ -25,35 +45,73 @@ export async function POST(req: NextRequest) {
     if (!puzzle) {
       return NextResponse.json({ error: "Puzzle not found" }, { status: 404 });
     }
+    if (puzzle.status !== "published") {
+      return NextResponse.json({ error: "Puzzle not published" }, { status: 403 });
+    }
 
-    // Get current session for logged in user
     const session = await auth();
     const userId = (session?.user as any)?.id || null;
 
-    const { isCorrect, similarity } = checkAnswer(guess, puzzle.answer);
-    
+    // Server-authoritative clue count: derive from persisted guesses for this player + 1.
+    // Ignore client-supplied clues_revealed except as a clamped fallback when no history exists.
+    let serverClues = clampClues(clientClues);
+    try {
+      const filter = userId ? { userId } : guest_id ? { guestId: guest_id } : null;
+      if (filter) {
+        const priorCount = await db.guess.count({
+          where: { puzzleId: puzzle.id, ...filter },
+        });
+        // At least 1 clue revealed for first guess; each prior guess reveals one more (max 5)
+        serverClues = clampClues(Math.max(1, priorCount + 1));
+        // Never trust client to lower clue count below server-derived
+        if (serverClues < clampClues(clientClues) && priorCount > 0) {
+          serverClues = clampClues(clientClues);
+        }
+      }
+    } catch (e) {
+      console.error("Failed to derive server clue count, falling back to clamped client value", e);
+      serverClues = clampClues(clientClues);
+    }
+    const clues_revealed = serverClues;
+
+    // Prevent guesses after solve/exhaustion
+    try {
+      const filter2 = userId ? { userId } : guest_id ? { guestId: guest_id } : null;
+      if (filter2) {
+        const solved = await db.guess.findFirst({
+          where: { puzzleId: puzzle.id, ...filter2, isCorrect: true },
+          select: { id: true },
+        });
+        if (solved) {
+          return NextResponse.json(
+            { error: "Already solved", correct: true, clues_used: clues_revealed },
+            { status: 409 }
+          );
+        }
+      }
+    } catch {}
+
+    const { isCorrect, similarity } = checkAnswer(guessRaw, puzzle.answer);
+
     let scoreAwarded = 0;
     if (isCorrect) {
       scoreAwarded = calculateScore(clues_revealed);
     }
 
-    // Log the guess auditing in DB
     await db.guess.create({
       data: {
         userId,
         guestId: guest_id || null,
         puzzleId: puzzle.id,
-        guessText: guess,
+        guessText: guessRaw.slice(0, 500),
         isCorrect: isCorrect,
         clueNumber: clues_revealed
       }
     });
 
-    // Update player streak and statistics
     const streakInfo = await updatePlayerStreak(userId, guest_id || null, isCorrect);
     const statsInfo = await updatePlayerStats(userId, guest_id || null, isCorrect, clues_revealed);
 
-    // If solved correctly, log score to the active leaderboard season
     if (isCorrect && scoreAwarded > 0) {
       try {
         const today = new Date();
@@ -74,12 +132,12 @@ export async function POST(req: NextRequest) {
             }
           });
         }
-        
+
         const userFilter = userId ? { userId } : { guestId: guest_id };
         const existingEntry = await db.leaderboardEntry.findFirst({
           where: { seasonId: season.id, ...userFilter }
         });
-        
+
         if (existingEntry) {
           await db.leaderboardEntry.update({
             where: { id: existingEntry.id },
@@ -100,7 +158,6 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Run dynamic difficulty assessment asynchronously in background
     recalculatePuzzleDifficulty(puzzle.id).catch(err => {
       console.error("Difficulty engine failed:", err);
     });

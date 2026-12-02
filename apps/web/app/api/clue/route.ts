@@ -1,10 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
+import { rateLimitClue, tooManyRequests } from "@/lib/rateLimit";
 import { db } from "@/lib/db";
 import { auth } from "@/auth";
 
 export async function POST(req: NextRequest) {
+  if (!rateLimitClue(req)) return tooManyRequests();
   try {
-    const { puzzle_id, requested_clue_order, guest_id } = await req.json();
+    let body: unknown;
+    try { body = await req.json(); } catch { return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }); }
+    const b = (body || {}) as Record<string, unknown>;
+    const puzzle_id = typeof b.puzzle_id === "string" ? b.puzzle_id.trim() : "";
+    const requested_clue_order = typeof b.requested_clue_order === "number" ? b.requested_clue_order : NaN;
+    const guest_id = typeof b.guest_id === "string" ? b.guest_id.trim().slice(0,128) : "";
 
     if (!puzzle_id || typeof requested_clue_order !== "number") {
       return NextResponse.json(

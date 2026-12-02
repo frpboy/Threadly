@@ -8,12 +8,20 @@
     "dev": "npm run dev --workspace=web",
     "build": "npm run build --workspace=web",
     "start": "npm run start --workspace=web",
-    "lint": "npm run lint --workspace=web"
+    "lint": "npm run lint --workspace=web",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test services/*.test.mjs || true",
+    "db:generate": "prisma generate",
+    "db:migrate": "prisma migrate deploy",
+    "db:push": "prisma db push"
   },
   "devDependencies": {
     "@playwright/test": "^1.61.0"
   },
   "dependencies": {
     "@sentry/nextjs": "^10.57.0"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }

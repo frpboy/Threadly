@@ -12,6 +12,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Dev-only scripts excluded from production lint gate
+    "check.js",
+    "test_normalize.js",
+    "prisma.config.ts",
   ]),
 ]);
 
